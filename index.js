@@ -174,6 +174,28 @@ async function writeUsageHistory(usageUpdates, now) {
   }
 }
 
+// Records in `next` that differ from `prev` (ignoring updatedAt and null/empty-vs-missing,
+// since Firebase drops null fields). Only these get written → tiny live deltas for the app.
+function sameRecord(a, b) {
+  if (!a || !b) return false;
+  const norm = (o) => {
+    const out = {};
+    for (const k of Object.keys(o).sort()) {
+      if (k === "updatedAt") continue;
+      const v = o[k];
+      if (v === null || v === undefined) continue;
+      out[k] = v;
+    }
+    return JSON.stringify(out);
+  };
+  return norm(a) === norm(b);
+}
+function changedRecords(next, prev) {
+  const out = {};
+  for (const [k, r] of Object.entries(next)) if (!sameRecord(r, prev[k])) out[k] = r;
+  return out;
+}
+
 // One sync for a Proradius panel. Nova and Sodetel share this — only the config
 // (URL + credentials) and the `source` tag differ. Usernames are unique per panel,
 // so everyone is written into the same /usage/{username} node the app already reads.
@@ -211,16 +233,23 @@ async function proradiusSync(cfg) {
       mac: u.macaddr && u.macaddr !== "N/A" ? String(u.macaddr) : "", // bound router MAC ("" = none) — shown next to the app's Reset MAC button
       macVendor: u.maccompany && u.maccompany !== "N/A" ? String(u.maccompany) : "",
       ip: u.ip && u.ip !== "N/A" ? String(u.ip) : "",     // current session IP ("" = offline)
-      uptime: u.uptime ? String(u.uptime) : "",
+      // (no "uptime": it changes on every sync and would force every phone to re-download everyone)
       source: cfg.source,
       updatedAt: now,
     };
   }
-  await db.ref("usage").update(updates);
+  // Write ONLY the records that actually changed. Every open manager/collector phone streams
+  // /usage + /usageBySrc live, so rewriting all ~200 records every 5 min (updatedAt alone made
+  // each one "new") re-sent ~300 KB per device per sync and re-drew the whole client list.
+  const prevBySrc = (await db.ref(`usageBySrc/${cfg.source}`).once("value")).val() || {};
+  const flatChanged = changedRecords(updates, existing);
+  const srcChanged = changedRecords(updates, prevBySrc);
+  if (Object.keys(flatChanged).length) await db.ref("usage").update(flatChanged);
   // Per-panel mirror: the SAME username can exist on two panels (Nova and Sodetel both use
   // Fn-style ids) and in flat /usage the later sync overwrites the earlier one. usageBySrc
   // keeps each panel's copy so the app can pick the record matching the client's supplier.
-  await db.ref(`usageBySrc/${cfg.source}`).update(updates);
+  if (Object.keys(srcChanged).length) await db.ref(`usageBySrc/${cfg.source}`).update(srcChanged);
+  await db.ref(`ispMeta/syncedAt/${cfg.source}`).set(now); // "last checked" for the whole panel
   await writeUsageHistory(updates, now);
   await detectNewClients(cfg.source, users.map((u) => ({
     username: String(u.username || "").trim(),
