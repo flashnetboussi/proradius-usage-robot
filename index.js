@@ -233,6 +233,9 @@ async function proradiusSync(cfg) {
       mac: u.macaddr && u.macaddr !== "N/A" ? String(u.macaddr) : "", // bound router MAC ("" = none) — shown next to the app's Reset MAC button
       macVendor: u.maccompany && u.maccompany !== "N/A" ? String(u.maccompany) : "",
       ip: u.ip && u.ip !== "N/A" ? String(u.ip) : "",     // current session IP ("" = offline)
+      // The panel's own "open router" button = live IP + these (per user, set on the panel).
+      routerPort: u.router_port != null && u.router_port !== "" ? String(u.router_port) : "",
+      routerProto: u.router_protocol ? String(u.router_protocol).toLowerCase() : "",
       // (no "uptime": it changes on every sync and would force every phone to re-download everyone)
       source: cfg.source,
       updatedAt: now,
