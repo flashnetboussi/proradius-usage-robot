@@ -37,9 +37,11 @@ for (const c of chunks) {
   const s = await (await fetch(base + "/_next/" + c, { headers: { "User-Agent": UA } })).text();
   const name = c.split("/").pop();
   if (!/performAction|checkAction|RESET_MAC|resetmac/.test(s)) continue;
-  show(name, s, ".performAction", 1500, 600, 6);
-  show(name, s, ".checkAction", 1200, 500, 4);
-  show(name, s, ".RESET_MAC", 600, 900, 8);
+  show(name, s, "case N.p.RENEW:n=", 100, 2600, 2);
+  show(name, s, "case N.p.RESET_MAC", 300, 500, 4);
+  show(name, s, "queryKey:[e,t],queryFn:w.f.checkAction", 200, 200, 3);
+  show(name, s, "eM(N.p.RESET_MAC", 0, 0, 0);
+  for (const needle of ["=eM(", "=P(", "P(t,", "eM(t,"]) show(name, s, needle, 300, 500, 4);
 }
 // The user "info" endpoint shape (keys only), so we know the MAC field name.
 if (access) {
