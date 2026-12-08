@@ -209,6 +209,9 @@ async function proradiusSync(cfg) {
       expiry: u.expire_datetime || "",
       joined: existing[username]?.joined || joinedFromExpiry(u.expire_datetime),
       mac: u.macaddr && u.macaddr !== "N/A" ? String(u.macaddr) : "", // bound router MAC ("" = none) — shown next to the app's Reset MAC button
+      macVendor: u.maccompany && u.maccompany !== "N/A" ? String(u.maccompany) : "",
+      ip: u.ip && u.ip !== "N/A" ? String(u.ip) : "",     // current session IP ("" = offline)
+      uptime: u.uptime ? String(u.uptime) : "",
       source: cfg.source,
       updatedAt: now,
     };
@@ -798,7 +801,7 @@ app.post("/portal-admin", async (req, res) => {
 //   POST {panel}/api/user/bulk/actions/   { op: "resetmac", ids: [{ username }] }
 // Hard limits so a bad request can never touch other users: whitelisted ops only, exactly ONE
 // username, and that username must already be on that panel's synced list (usageBySrc).
-const ISP_ACTIONS = new Set(["resetmac"]);
+const ISP_ACTIONS = new Set(["resetmac", "disconnect"]); // both send { op, ids:[{username}] } — same as the panel menu
 function panelCfg(source) {
   if (source === "nova") return NOVA;
   if (source === "sodetel") return SODETEL;
@@ -843,6 +846,11 @@ app.post("/isp-action", async (req, res) => {
     const j = await panelAction(cfg, op, user);
     const now = Date.now();
     // Reflect it in the app right away (the next sync confirms) + keep an audit trail.
+    if (op === "disconnect") {
+      for (const p of [`usageBySrc/${source}/${user}`]) await db.ref(p).update({ ip: "", uptime: "" });
+      const flatSrc = (await db.ref(`usage/${user}/source`).once("value")).val();
+      if (flatSrc === source) await db.ref(`usage/${user}`).update({ ip: "", uptime: "" });
+    }
     if (op === "resetmac") {
       await db.ref(`usageBySrc/${source}/${user}/mac`).set("");
       const flat = await db.ref(`usage/${user}/source`).once("value");
