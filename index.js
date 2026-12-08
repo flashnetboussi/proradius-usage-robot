@@ -451,7 +451,9 @@ const sodetelEnabled = () => Boolean(SODETEL_USER && SODETEL_PASS);
 
 const app = express();
 app.get("/", (_req, res) =>
-  res.json({ ok: true, service: "usage-robot", proradius: last, sodetel: lastSodetel, terra: lastTerra })
+  res.json({ ok: true, service: "usage-robot", proradius: last, sodetel: lastSodetel, terra: lastTerra,
+    // which panel logins this server holds (for /isp-action) — yes/no only, never the values
+    panelLogins: { nova: Boolean(PRORADIUS_USER && PRORADIUS_PASS), sodetel: sodetelEnabled(), terra: terraEnabled() } })
 );
 
 // Cron hits /sync every few minutes: Proradius runs every time; Terra is throttled
