@@ -208,6 +208,7 @@ async function proradiusSync(cfg) {
       lastAct: u.last_act || "",
       expiry: u.expire_datetime || "",
       joined: existing[username]?.joined || joinedFromExpiry(u.expire_datetime),
+      mac: u.macaddr && u.macaddr !== "N/A" ? String(u.macaddr) : "", // bound router MAC ("" = none) — shown next to the app's Reset MAC button
       source: cfg.source,
       updatedAt: now,
     };
@@ -784,6 +785,73 @@ app.post("/portal-admin", async (req, res) => {
     const msg = String(e?.message || e);
     const unauthorized = /^auth:/.test(msg) || /token/i.test(msg);
     console.error("[portal-admin]", msg);
+    res.status(unauthorized ? 401 : 400).json({ ok: false, error: unauthorized ? "Not authorized — sign in as a manager." : msg });
+  }
+});
+
+// ─────────────────────── ISP panel actions (/isp-action) ───────────────────────
+// Lets a manager run ONE whitelisted panel action on ONE ISP user straight from the FlashNet
+// app. Today that's only "resetmac" (unbinds the router MAC so a new/replaced router can log
+// in). It sends exactly what the panel's own "Reset mac" menu sends:
+//   POST {panel}/api/user/bulk/actions/   { op: "resetmac", ids: [{ username }] }
+// Hard limits so a bad request can never touch other users: whitelisted ops only, exactly ONE
+// username, and that username must already be on that panel's synced list (usageBySrc).
+const ISP_ACTIONS = new Set(["resetmac"]);
+function panelCfg(source) {
+  if (source === "nova") return NOVA;
+  if (source === "sodetel") return SODETEL;
+  if (source === "terra") return { url: TERRA_URL, user: TERRA_USER, pass: TERRA_PASS, source: "terra" };
+  return null;
+}
+async function panelAction(cfg, op, username) {
+  const run = async (dispatcher) => {
+    const c = { ...cfg, dispatcher };
+    const token = await proradiusLogin(c);
+    const r = await fetch(`${c.url}/api/user/bulk/actions/`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ op, ids: [{ username }] }),
+      dispatcher,
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j?.success === false) throw new Error(j?.message || `panel answered HTTP ${r.status}`);
+    // Per-user results come back in body (array) — surface a per-user failure if there is one.
+    const items = Array.isArray(j?.body) ? j.body : [];
+    const bad = items.find((it) => it && (it.success === false || it.status === false || it.error));
+    if (bad) throw new Error(String(bad.message || bad.error || "the panel refused it"));
+    return j;
+  };
+  if (cfg.source !== "terra") return run(undefined);
+  try { return await run(undefined); }                 // Terra: direct first …
+  catch (e) { if (!TERRA_PROXY_URL) throw e; return run(terraDispatcher()); } // … then via the Lebanese proxy
+}
+app.post("/isp-action", async (req, res) => {
+  try {
+    const decoded = await requireRealManager(req);
+    const byName = decoded.name || (decoded.email || "").split("@")[0] || "manager";
+    const { source, username, op } = req.body || {};
+    if (!ISP_ACTIONS.has(op)) throw new Error("This action isn't allowed.");
+    const cfg = panelCfg(source);
+    if (!cfg) throw new Error("Unknown ISP panel.");
+    if (!cfg.user || !cfg.pass) throw new Error(`The ${source} panel login isn't set on the server.`);
+    const user = String(username || "").trim();
+    if (!user || user.length > 64 || /[.#$[\]/]/.test(user)) throw new Error("A valid ISP username is required.");
+    const known = await db.ref(`usageBySrc/${source}/${user}`).once("value");
+    if (!known.exists()) throw new Error(`${user} isn't on the ${source} panel.`);
+    const j = await panelAction(cfg, op, user);
+    const now = Date.now();
+    // Reflect it in the app right away (the next sync confirms) + keep an audit trail.
+    if (op === "resetmac") {
+      await db.ref(`usageBySrc/${source}/${user}/mac`).set("");
+      const flat = await db.ref(`usage/${user}/source`).once("value");
+      if (flat.val() === source) await db.ref(`usage/${user}/mac`).set("");
+    }
+    await db.ref("ispActions").push({ source, username: user, op, byUid: decoded.uid, byName, at: now });
+    res.json({ ok: true, message: j?.message || "" });
+  } catch (e) {
+    const msg = String(e?.message || e);
+    const unauthorized = /^auth:/.test(msg) || /id token|idtoken/i.test(msg);
+    console.error("[isp-action]", msg);
     res.status(unauthorized ? 401 : 400).json({ ok: false, error: unauthorized ? "Not authorized — sign in as a manager." : msg });
   }
 });
