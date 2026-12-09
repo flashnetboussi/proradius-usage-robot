@@ -11,6 +11,7 @@ import Anthropic from "@anthropic-ai/sdk";
 // whose panel is geo-locked to Lebanon, so those calls must exit through a
 // Lebanese proxy. Proradius keeps using Node's built-in global fetch (no proxy).
 import { request, ProxyAgent } from "undici";
+import { lineTransition, recordLineState, pruneLineHealth, detectOutages, buildUsageStats, beirutDay } from "./network.js";
 
 const {
   PRORADIUS_URL = "https://acp.novalb.net",
@@ -161,7 +162,9 @@ async function detectNewClients(source, rows) {
 // latest = the day's peak). Kept tiny (just used GB). This is what powers the
 // portal's usage-trend graph and the monthly "Wrapped" recap.
 async function writeUsageHistory(usageUpdates, now) {
-  const day = new Date(now).toISOString().slice(0, 10); // UTC YYYY-MM-DD
+  // Beirut calendar day: daily quotas reset at midnight BEIRUT, so a UTC key got overwritten by the
+  // tiny post-reset value every night (22:00–24:00 UTC) and the day's real total was lost.
+  const day = beirutDay(now);
   const hist = {};
   for (const [username, rec] of Object.entries(usageUpdates)) {
     if (rec && rec.usedGB != null) {
@@ -205,8 +208,12 @@ async function proradiusSync(cfg) {
   const users = await fetchAllUsers(cfg, token);
   // Existing data so we can FREEZE the "joined" date once it's been set.
   const existing = (await db.ref("usage").once("value")).val() || {};
+  // This panel's previous records: the right baseline for change detection AND for knowing whether
+  // each line was online last time (a username can exist on two panels in flat /usage).
+  const prevBySrc = (await db.ref(`usageBySrc/${cfg.source}`).once("value")).val() || {};
   const now = Date.now();
   const updates = {};
+  const dropped = [];
   for (const u of users) {
     const username = String(u.username || "").trim();
     if (!username) continue;
@@ -217,6 +224,9 @@ async function proradiusSync(cfg) {
         : used != null && quota
         ? (used / quota) * 100
         : null;
+    const ip = u.ip && u.ip !== "N/A" ? String(u.ip) : "";
+    const lt = lineTransition(prevBySrc[username], ip, now); // online/offline since + did it drop?
+    if (lt.dropped) dropped.push(username);
     updates[username] = {
       username,
       name: u.shortname || "",
@@ -229,10 +239,12 @@ async function proradiusSync(cfg) {
       status: u.status || "",
       lastAct: u.last_act || "",
       expiry: u.expire_datetime || "",
+      offSince: lt.offSince, // when the line went offline (null = online / unknown)
+      onSince: lt.onSince,   // when the current session started (null = offline / unknown)
       joined: existing[username]?.joined || joinedFromExpiry(u.expire_datetime),
       mac: u.macaddr && u.macaddr !== "N/A" ? String(u.macaddr) : "", // bound router MAC ("" = none) — shown next to the app's Reset MAC button
       macVendor: u.maccompany && u.maccompany !== "N/A" ? String(u.maccompany) : "",
-      ip: u.ip && u.ip !== "N/A" ? String(u.ip) : "",     // current session IP ("" = offline)
+      ip,     // current session IP ("" = offline)
       // The panel's own "open router" button = live IP + these (per user, set on the panel).
       routerPort: u.router_port != null && u.router_port !== "" ? String(u.router_port) : "",
       routerProto: u.router_protocol ? String(u.router_protocol).toLowerCase() : "",
@@ -244,7 +256,6 @@ async function proradiusSync(cfg) {
   // Write ONLY the records that actually changed. Every open manager/collector phone streams
   // /usage + /usageBySrc live, so rewriting all ~200 records every 5 min (updatedAt alone made
   // each one "new") re-sent ~300 KB per device per sync and re-drew the whole client list.
-  const prevBySrc = (await db.ref(`usageBySrc/${cfg.source}`).once("value")).val() || {};
   const flatChanged = changedRecords(updates, existing);
   const srcChanged = changedRecords(updates, prevBySrc);
   if (Object.keys(flatChanged).length) await db.ref("usage").update(flatChanged);
@@ -253,6 +264,8 @@ async function proradiusSync(cfg) {
   // keeps each panel's copy so the app can pick the record matching the client's supplier.
   if (Object.keys(srcChanged).length) await db.ref(`usageBySrc/${cfg.source}`).update(srcChanged);
   await db.ref(`ispMeta/syncedAt/${cfg.source}`).set(now); // "last checked" for the whole panel
+  try { await recordLineState(db, cfg.source, updates, dropped, now); } // outage radar + line health
+  catch (e) { console.error(`[${cfg.source}] line state failed:`, e?.message || e); }
   await writeUsageHistory(updates, now);
   await detectNewClients(cfg.source, users.map((u) => ({
     username: String(u.username || "").trim(),
@@ -920,9 +933,13 @@ async function runOnce() {
       out.terra = { skipped: "throttled" };
     }
   }
+  // Network intelligence (never fails the run): outage radar, line-health cleanup, usage stats.
+  try { out.outages = await detectOutages(db); } catch (e) { out.outages = { error: String(e.message || e) }; console.error("[outages]", e); }
+  try { await pruneLineHealth(db); } catch (e) { console.error("[lineHealth prune]", e?.message || e); }
+  try { out.stats = await buildUsageStats(db); } catch (e) { out.stats = { error: String(e.message || e) }; console.error("[stats]", e); }
   console.log("[once]", JSON.stringify(out));
   // Only fail the workflow when EVERY enabled ISP failed — a single flaky panel shouldn't go red.
-  const results = Object.values(out);
+  const results = ["proradius", "sodetel", "terra"].filter((k) => k in out).map((k) => out[k]);
   const allFailed = results.length > 0 && results.every((r) => r && r.error);
   process.exit(allFailed ? 1 : 0); // explicit exit — firebase-admin keeps handles open otherwise
 }
