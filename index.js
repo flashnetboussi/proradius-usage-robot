@@ -11,7 +11,8 @@ import Anthropic from "@anthropic-ai/sdk";
 // whose panel is geo-locked to Lebanon, so those calls must exit through a
 // Lebanese proxy. Proradius keeps using Node's built-in global fetch (no proxy).
 import { request, ProxyAgent } from "undici";
-import { lineTransition, recordLineState, pruneLineHealth, detectOutages, buildUsageStats, beirutDay } from "./network.js";
+import { lineTransition, recordLineState, pruneLineHealth, detectOutages, buildUsageStats, beirutDay, netIndex } from "./network.js";
+import { lineDownAlerts } from "./alerts.js";
 
 const {
   PRORADIUS_URL = "https://acp.novalb.net",
@@ -935,6 +936,8 @@ async function runOnce() {
   }
   // Network intelligence (never fails the run): outage radar, line-health cleanup, usage stats.
   try { out.outages = await detectOutages(db); } catch (e) { out.outages = { error: String(e.message || e) }; console.error("[outages]", e); }
+  // WhatsApp group alerts (paid line down 15 min / back up). Off until the Green-API secrets exist.
+  try { out.whatsapp = await lineDownAlerts(db, await netIndex(db)); } catch (e) { out.whatsapp = { error: String(e.message || e) }; console.error("[whatsapp]", e?.message || e); }
   try { await pruneLineHealth(db); } catch (e) { console.error("[lineHealth prune]", e?.message || e); }
   try { out.stats = await buildUsageStats(db); } catch (e) { out.stats = { error: String(e.message || e) }; console.error("[stats]", e); }
   console.log("[once]", JSON.stringify(out));

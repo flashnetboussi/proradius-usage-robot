@@ -14,6 +14,8 @@
 // are tiny (lineState ≈ 10 KB, netIndex ≈ 20 KB, outages); the big nodes (clients, usageHistory) are
 // read at most hourly / every 6 h.
 
+import { accountActive } from "./alerts.js";
+
 const TZ = "Asia/Beirut";
 export const beirutDay = (t = Date.now()) =>
   new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(t));
@@ -50,11 +52,15 @@ export function lineTransition(prev, ip, now) {
 // After a panel sync: compact state for the outage radar + count the drops.
 export async function recordLineState(db, source, records, droppedUsernames, now) {
   const state = {};
+  const paid = {};
   for (const [u, r] of Object.entries(records)) {
-    // 1 = online now; a timestamp = offline since then; 0 = offline since an unknown time
-    state[u] = r.ip ? 1 : (r.offSince || 0);
+    // 1 = online now; a timestamp = offline since then; 0 = offline since an unknown time.
+    // Red on the panel = the user is OFF there (owner's rule), even if an IP is still listed.
+    state[u] = r.ip && r.status !== "red" ? 1 : (r.offSince || 0);
+    if (accountActive(r.expiry, now)) paid[u] = 1; // ISP account not expired → a down line "needs a check"
   }
   await db.ref(`ispMeta/lineState/${source}`).set({ at: now, s: state });
+  await db.ref(`ispMeta/lineAcct/${source}`).set({ at: now, a: paid });
   if (droppedUsernames.length) {
     const day = beirutDay(now);
     await Promise.all(droppedUsernames.map((u) =>
@@ -70,12 +76,15 @@ export async function pruneLineHealth(db, now = Date.now()) {
 }
 
 // ---- 2. Who is where: a compact client → line/box/building index, rebuilt at most hourly ----
+// c[clientId] = [line, supplyBox, buildingKey, buildingName, regionId, clientName, regionName]
 const sourceOfSupplierName = (name) => { const m = /nova|terra|sodetel/i.exec(String(name || "")); return m ? m[0].toLowerCase() : null; };
 
-async function netIndex(db, now) {
+const NET_INDEX_V = 2; // bump when the tuple shape changes → forces a rebuild
+export async function netIndex(db, now = Date.now()) {
   const cur = (await db.ref("ispMeta/netIndex").once("value")).val();
-  if (cur && now - Number(cur.builtAt || 0) < HOUR) return cur.c || {};
-  const [clients, suppliers, mikrotiks] = await Promise.all(["clients", "suppliers", "mikrotiks"].map(async (p) => (await db.ref(p).once("value")).val() || {}));
+  if (cur && cur.v === NET_INDEX_V && now - Number(cur.builtAt || 0) < HOUR) return cur.c || {};
+  const [clients, suppliers, mikrotiks, regions] = await Promise.all(["clients", "suppliers", "mikrotiks", "regions"].map(async (p) => (await db.ref(p).once("value")).val() || {}));
+  const regionName = (id) => regions?.[id]?.name || Object.values(regions || {}).find((r) => r?.id === id)?.name || "";
   const supName = (id) => suppliers?.[id]?.name || Object.values(suppliers || {}).find((s) => s?.id === id)?.name || "";
   const mkList = Object.values(mikrotiks || {});
   const c = {};
@@ -92,9 +101,9 @@ async function netIndex(db, now) {
     }
     if (!user || !source) continue;
     const bname = String(cl.building || "").trim();
-    c[cl.id] = [lineKey(source, user), String(cl.supplyBox || "").trim(), bname ? `${cl.regionId || ""}::${norm(bname)}` : "", bname, cl.regionId || ""];
+    c[cl.id] = [lineKey(source, user), String(cl.supplyBox || "").trim(), bname ? `${cl.regionId || ""}::${norm(bname)}` : "", bname, cl.regionId || "", String(cl.name || "").trim(), regionName(cl.regionId)];
   }
-  await db.ref("ispMeta/netIndex").set({ builtAt: now, c });
+  await db.ref("ispMeta/netIndex").set({ v: NET_INDEX_V, builtAt: now, c });
   return c;
 }
 

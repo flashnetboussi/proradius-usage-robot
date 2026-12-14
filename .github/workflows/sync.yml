@@ -39,6 +39,12 @@ jobs:
           TERRA_PROXY_URL: ${{ secrets.TERRA_PROXY_URL }}
           FIREBASE_DB_URL: ${{ secrets.FIREBASE_DB_URL }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          # WhatsApp group alerts via Green-API (alerts stay off until these are set)
+          GREEN_API_URL: ${{ secrets.GREEN_API_URL }}
+          GREEN_API_ID: ${{ secrets.GREEN_API_ID }}
+          GREEN_API_TOKEN: ${{ secrets.GREEN_API_TOKEN }}
+          WA_GROUP_NAME: ${{ secrets.WA_GROUP_NAME }}
+          WA_GROUP_ID: ${{ secrets.WA_GROUP_ID }}
       # GitHub auto-disables schedules after 60 days without repo activity; re-enabling the
       # workflow on every run resets that timer. (gh is preinstalled on the runner.)
       - name: Keep the schedule alive
