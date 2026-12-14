@@ -13,6 +13,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { request, ProxyAgent } from "undici";
 import { lineTransition, recordLineState, pruneLineHealth, detectOutages, buildUsageStats, beirutDay, netIndex } from "./network.js";
 import { lineDownAlerts } from "./alerts.js";
+import { registerHomeRoutes } from "./home.js";
 
 const {
   PRORADIUS_URL = "https://acp.novalb.net",
@@ -911,6 +912,9 @@ app.post("/isp-action", async (req, res) => {
     res.status(unauthorized ? 401 : 400).json({ ok: false, error: unauthorized ? "Not authorized — sign in as a manager." : msg });
   }
 });
+
+// Home portal access (master phone + family phones, no passwords) — see home.js.
+registerHomeRoutes(app, { admin, db, requireRealManager });
 
 // ---- One-shot mode (GitHub Actions): `node index.js --once` runs ONE sync of every enabled
 // ISP and exits — no HTTP server. Each run is a fresh process, so the Terra throttle can't
