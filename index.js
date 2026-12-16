@@ -14,6 +14,7 @@ import { request, ProxyAgent } from "undici";
 import { lineTransition, recordLineState, pruneLineHealth, detectOutages, buildUsageStats, beirutDay, netIndex } from "./network.js";
 import { lineDownAlerts } from "./alerts.js";
 import { registerHomeRoutes } from "./home.js";
+import { registerNetConnectorRoutes } from "./netconnector.js";
 
 const {
   PRORADIUS_URL = "https://acp.novalb.net",
@@ -915,6 +916,8 @@ app.post("/isp-action", async (req, res) => {
 
 // Home portal access (master phone + family phones, no passwords) — see home.js.
 registerHomeRoutes(app, { admin, db, requireRealManager });
+// Network connector accounts (RB5009) — manager-only provisioning, see netconnector.js.
+registerNetConnectorRoutes(app, { admin, db, requireRealManager });
 
 // ---- One-shot mode (GitHub Actions): `node index.js --once` runs ONE sync of every enabled
 // ISP and exits — no HTTP server. Each run is a fresh process, so the Terra throttle can't
